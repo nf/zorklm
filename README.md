@@ -27,3 +27,5 @@ Use arrow keys or Page Up/Down to scroll through the game history. Press `q` to 
 ## How It Works
 
 The program runs a Z-machine interpreter with Zork I, sends game output to the LLM, and feeds the LLM's commands back to the game. The system prompt instructs the model to respond with single valid Zork commands.
+
+See this [example transcript](https://gist.github.com/nf/1ed2923cedf8ded47aa2335b6af13ad9) of a session that ended with the LLM getting stuck thinking.
