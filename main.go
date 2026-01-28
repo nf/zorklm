@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/reflow/wordwrap"
 	"github.com/nickatsegment/zwilio/zmachine"
 	"github.com/sashabaranov/go-openai"
 )
@@ -43,15 +45,17 @@ var (
 )
 
 type model struct {
-	viewport viewport.Model
-	content  *strings.Builder
-	zm       *zmachine.ZMachine
-	client   *openai.Client
-	messages *[]openai.ChatCompletionMessage
-	firstRun bool
-	done     bool
-	ready    bool
-	err      error
+	viewport   viewport.Model
+	content    *strings.Builder
+	transcript *strings.Builder
+	zm         *zmachine.ZMachine
+	client     *openai.Client
+	messages   *[]openai.ChatCompletionMessage
+	firstRun   bool
+	done       bool
+	ready      bool
+	err        error
+	startTime  time.Time
 }
 
 type (
@@ -92,11 +96,13 @@ func initialModel() model {
 	}
 
 	return model{
-		content:  &strings.Builder{},
-		zm:       zm,
-		client:   client,
-		messages: &messages,
-		firstRun: true,
+		content:    &strings.Builder{},
+		transcript: &strings.Builder{},
+		zm:         zm,
+		client:     client,
+		messages:   &messages,
+		firstRun:   true,
+		startTime:  time.Now(),
 	}
 }
 
@@ -196,12 +202,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if msg.thinking != "" {
 			m.content.WriteString(thinkingStyle.Width(m.viewport.Width - 4).Render(msg.thinking))
+			m.transcript.WriteString("<details>\n<summary>Thinking...</summary>\n\n" + msg.thinking + "\n</details>\n\n")
 		}
 		if msg.command != "" {
 			m.content.WriteString(commandStyle.Width(m.viewport.Width).Render("> " + msg.command))
+			m.transcript.WriteString("**> " + msg.command + "**\n\n")
 		}
 		if msg.output != "" {
 			m.content.WriteString(gameOutputStyle.Width(m.viewport.Width).Render(msg.output))
+			m.transcript.WriteString("```\n" + wordwrap.String(msg.output, 80) + "\n```\n\n")
 		}
 
 		m.viewport.SetContent(m.content.String())
@@ -235,9 +244,19 @@ func (m model) View() string {
 }
 
 func main() {
-	p := tea.NewProgram(initialModel(), tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
+	m := initialModel()
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	finalModel, err := p.Run()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
+	}
+
+	if fm, ok := finalModel.(model); ok && fm.transcript.Len() > 0 {
+		filename := fmt.Sprintf("transcript-%s.md", fm.startTime.Format("2006-01-02-150405"))
+		header := "# ZorkLM Transcript\n\n"
+		if err := os.WriteFile(filename, []byte(header+fm.transcript.String()), 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to write transcript: %v\n", err)
+		}
 	}
 }

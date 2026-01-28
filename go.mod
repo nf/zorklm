@@ -6,6 +6,7 @@ require (
 	github.com/charmbracelet/bubbles v0.21.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/muesli/reflow v0.3.0
 	github.com/nickatsegment/zwilio v0.0.0-20201215004249-080077ae36d4
 	github.com/sashabaranov/go-openai v1.41.2
 )
