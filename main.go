@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/nickatsegment/zwilio/zmachine"
 	"github.com/sashabaranov/go-openai"
 )
@@ -19,19 +21,61 @@ Examples of valid commands: look, go north, open mailbox, take lamp, inventory
 Your goal is to explore, solve puzzles, and maximize your score.
 `
 
-func main() {
+var (
+	gameOutputStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("252")).
+			Margin(1, 0)
+	commandStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("82")).
+			Margin(1, 0)
+	thinkingStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("250")).
+			Background(lipgloss.Color("236")).
+			Padding(0, 1).
+			Margin(1, 2)
+	errorStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("196")).
+			Margin(1, 0)
+	titleStyle = lipgloss.NewStyle().
+			Background(lipgloss.Color("62")).
+			Foreground(lipgloss.Color("230")).
+			Padding(0, 1)
+)
+
+type model struct {
+	viewport viewport.Model
+	content  *strings.Builder
+	zm       *zmachine.ZMachine
+	client   *openai.Client
+	messages *[]openai.ChatCompletionMessage
+	firstRun bool
+	done     bool
+	ready    bool
+	err      error
+}
+
+type (
+	tickMsg     struct{}
+	gameStepMsg struct {
+		output   string
+		command  string
+		thinking string
+		err      error
+		done     bool
+	}
+)
+
+func initialModel() model {
 	datBuf, err := os.ReadFile("zork1.zip")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to load zork1.zip: %s\n", err)
-		os.Exit(1)
+		return model{err: fmt.Errorf("failed to load zork1.zip: %w", err)}
 	}
 
 	var zHeader zmachine.ZHeader
 	zHeader.Read(datBuf)
 
 	if zHeader.Version != 3 {
-		fmt.Fprintf(os.Stderr, "Only Version 3 files supported; is %d\n", zHeader.Version)
-		os.Exit(1)
+		return model{err: fmt.Errorf("only Version 3 files supported; is %d", zHeader.Version)}
 	}
 
 	zm := &zmachine.ZMachine{}
@@ -47,53 +91,153 @@ func main() {
 		},
 	}
 
-	firstRun := true
-	for !zm.Done() {
-		stdout := bytes.Buffer{}
-		zm.Stdout = &stdout
+	return model{
+		content:  &strings.Builder{},
+		zm:       zm,
+		client:   client,
+		messages: &messages,
+		firstRun: true,
+	}
+}
 
-		if !firstRun {
-			resp, err := client.CreateChatCompletion(
-				context.Background(),
-				openai.ChatCompletionRequest{
-					Model:    openai.GPT4o,
-					Messages: messages,
-				},
-			)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "OpenAI error: %v\n", err)
-				os.Exit(1)
-			}
+func (m model) Init() tea.Cmd {
+	return m.runGameStep
+}
 
-			thoughts, command, ok := strings.Cut(resp.Choices[0].Message.Content, "\n</think>\n")
-			if !ok {
-				log.Println("No </think> found in LLM output, command may be suspect.")
-				command = thoughts
-			} else {
-				log.Printf("LLM thoughts: %s", thoughts)
-			}
-			command = strings.TrimSpace(command)
+func (m model) runGameStep() tea.Msg {
+	if m.zm == nil || m.zm.Done() {
+		return gameStepMsg{done: true}
+	}
 
-			fmt.Printf("> %s\n", command)
+	stdout := bytes.Buffer{}
+	m.zm.Stdout = &stdout
 
-			messages = append(messages, openai.ChatCompletionMessage{
-				Role:    openai.ChatMessageRoleAssistant,
-				Content: command,
-			})
+	var command, thinking string
 
-			zm.Stdin = bytes.NewBuffer([]byte(command + "\n"))
+	if !m.firstRun {
+		resp, err := m.client.CreateChatCompletion(
+			context.Background(),
+			openai.ChatCompletionRequest{
+				Model:    openai.GPT4o,
+				Messages: *m.messages,
+			},
+		)
+		if err != nil {
+			return gameStepMsg{err: fmt.Errorf("LLM error: %w", err)}
 		}
-		firstRun = false
 
-		zm.InterpretTillNextZRead()
-
-		output := stdout.String()
-		if output != "" {
-			fmt.Print(output)
-			messages = append(messages, openai.ChatCompletionMessage{
-				Role:    openai.ChatMessageRoleUser,
-				Content: output,
-			})
+		rawContent := resp.Choices[0].Message.Content
+		thoughts, cmd, ok := strings.Cut(rawContent, "\n</think>\n")
+		if !ok {
+			command = strings.TrimSpace(rawContent)
+		} else {
+			thinking = thoughts
+			command = strings.TrimSpace(cmd)
 		}
+
+		*m.messages = append(*m.messages, openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleAssistant,
+			Content: command,
+		})
+
+		m.zm.Stdin = bytes.NewBuffer([]byte(command + "\n"))
+	}
+
+	m.zm.InterpretTillNextZRead()
+
+	output := stdout.String()
+	if output != "" {
+		output = strings.TrimSuffix(output, ">")
+		output = strings.TrimSpace(output)
+		*m.messages = append(*m.messages, openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleUser,
+			Content: output,
+		})
+	}
+
+	return gameStepMsg{
+		output:   output,
+		command:  command,
+		thinking: thinking,
+		done:     m.zm.Done(),
+	}
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	var cmds []tea.Cmd
+
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		}
+
+	case tea.WindowSizeMsg:
+		headerHeight := 1
+		footerHeight := 1
+		if !m.ready {
+			m.viewport = viewport.New(msg.Width, msg.Height-headerHeight-footerHeight)
+			m.viewport.YPosition = headerHeight
+			m.ready = true
+		} else {
+			m.viewport.Width = msg.Width
+			m.viewport.Height = msg.Height - headerHeight - footerHeight
+		}
+
+	case gameStepMsg:
+		if msg.err != nil {
+			m.content.WriteString(errorStyle.Render(fmt.Sprintf("Error: %v", msg.err)))
+			m.viewport.SetContent(m.content.String())
+			m.done = true
+			return m, nil
+		}
+
+		if msg.thinking != "" {
+			m.content.WriteString(thinkingStyle.Width(m.viewport.Width - 4).Render(msg.thinking))
+		}
+		if msg.command != "" {
+			m.content.WriteString(commandStyle.Width(m.viewport.Width).Render("> " + msg.command))
+		}
+		if msg.output != "" {
+			m.content.WriteString(gameOutputStyle.Width(m.viewport.Width).Render(msg.output))
+		}
+
+		m.viewport.SetContent(m.content.String())
+		m.viewport.GotoBottom()
+		m.firstRun = false
+		m.done = msg.done
+
+		if !m.done {
+			return m, m.runGameStep
+		}
+	}
+
+	m.viewport, cmd = m.viewport.Update(msg)
+	cmds = append(cmds, cmd)
+
+	return m, tea.Batch(cmds...)
+}
+
+func (m model) View() string {
+	if m.err != nil {
+		return errorStyle.Render(fmt.Sprintf("Error: %v\n", m.err))
+	}
+	if !m.ready {
+		return "Loading..."
+	}
+
+	header := titleStyle.Render("ZorkLM - AI plays Zork I")
+	footer := lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render("↑/↓/pgup/pgdn: scroll • q: quit")
+
+	return fmt.Sprintf("%s\n%s\n%s", header, m.viewport.View(), footer)
+}
+
+func main() {
+	p := tea.NewProgram(initialModel(), tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
 }
