@@ -56,16 +56,27 @@ type model struct {
 	ready      bool
 	err        error
 	startTime  time.Time
+
+	// LLM stats
+	totalRequests    int
+	totalTokens      int
+	promptTokens     int
+	completionTokens int
+	modelName        string
 }
 
 type (
 	tickMsg     struct{}
 	gameStepMsg struct {
-		output   string
-		command  string
-		thinking string
-		err      error
-		done     bool
+		output           string
+		command          string
+		thinking         string
+		err              error
+		done             bool
+		promptTokens     int
+		completionTokens int
+		totalTokens      int
+		modelName        string
 	}
 )
 
@@ -119,6 +130,8 @@ func (m model) runGameStep() tea.Msg {
 	m.zm.Stdout = &stdout
 
 	var command, thinking string
+	var promptTokens, completionTokens, totalTokens int
+	var modelName string
 
 	if !m.firstRun {
 		resp, err := m.client.CreateChatCompletion(
@@ -131,6 +144,11 @@ func (m model) runGameStep() tea.Msg {
 		if err != nil {
 			return gameStepMsg{err: fmt.Errorf("LLM error: %w", err)}
 		}
+
+		promptTokens = resp.Usage.PromptTokens
+		completionTokens = resp.Usage.CompletionTokens
+		totalTokens = resp.Usage.TotalTokens
+		modelName = resp.Model
 
 		rawContent := resp.Choices[0].Message.Content
 		thoughts, cmd, ok := strings.Cut(rawContent, "\n</think>\n")
@@ -162,10 +180,14 @@ func (m model) runGameStep() tea.Msg {
 	}
 
 	return gameStepMsg{
-		output:   output,
-		command:  command,
-		thinking: thinking,
-		done:     m.zm.Done(),
+		output:           output,
+		command:          command,
+		thinking:         thinking,
+		done:             m.zm.Done(),
+		promptTokens:     promptTokens,
+		completionTokens: completionTokens,
+		totalTokens:      totalTokens,
+		modelName:        modelName,
 	}
 }
 
@@ -198,6 +220,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewport.SetContent(m.content.String())
 			m.done = true
 			return m, nil
+		}
+
+		if msg.totalTokens > 0 {
+			m.totalRequests++
+			m.promptTokens += msg.promptTokens
+			m.completionTokens += msg.completionTokens
+			m.totalTokens += msg.totalTokens
+			if msg.modelName != "" {
+				m.modelName = msg.modelName
+			}
 		}
 
 		if msg.thinking != "" {
@@ -237,7 +269,13 @@ func (m model) View() string {
 		return "Loading..."
 	}
 
-	header := titleStyle.Render("ZorkLM - AI plays Zork I")
+	stats := fmt.Sprintf("Model: %s | Requests: %d | Tokens: %d (prompt: %d, completion: %d)",
+		m.modelName, m.totalRequests, m.totalTokens, m.promptTokens, m.completionTokens)
+	if m.modelName == "" {
+		stats = "Waiting for first LLM response..."
+	}
+	header := titleStyle.Render("ZorkLM - AI plays Zork I") + "  " +
+		lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render(stats)
 	footer := lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render("↑/↓/pgup/pgdn: scroll • q: quit")
 
 	return fmt.Sprintf("%s\n%s\n%s", header, m.viewport.View(), footer)
@@ -254,8 +292,18 @@ func main() {
 
 	if fm, ok := finalModel.(model); ok && fm.transcript.Len() > 0 {
 		filename := fmt.Sprintf("transcript-%s.md", fm.startTime.Format("2006-01-02-150405"))
+		duration := time.Since(fm.startTime).Round(time.Second)
 		header := "# ZorkLM Transcript\n\n"
-		if err := os.WriteFile(filename, []byte(header+fm.transcript.String()), 0644); err != nil {
+		stats := fmt.Sprintf("## Session Stats\n\n"+
+			"- **Model:** %s\n"+
+			"- **Duration:** %s\n"+
+			"- **Requests:** %d\n"+
+			"- **Total Tokens:** %d\n"+
+			"- **Prompt Tokens:** %d\n"+
+			"- **Completion Tokens:** %d\n\n"+
+			"---\n\n",
+			fm.modelName, duration, fm.totalRequests, fm.totalTokens, fm.promptTokens, fm.completionTokens)
+		if err := os.WriteFile(filename, []byte(header+stats+fm.transcript.String()), 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to write transcript: %v\n", err)
 		}
 	}
