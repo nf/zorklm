@@ -80,6 +80,12 @@ type (
 	}
 )
 
+func escapeHTML(s string) string {
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
+}
+
 func initialModel() model {
 	datBuf, err := os.ReadFile("zork1.zip")
 	if err != nil {
@@ -234,15 +240,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if msg.thinking != "" {
 			m.content.WriteString(thinkingStyle.Width(m.viewport.Width - 4).Render(msg.thinking))
-			m.transcript.WriteString("<details>\n<summary>Thinking...</summary>\n\n" + msg.thinking + "\n</details>\n\n")
+			m.transcript.WriteString("<details>\n<summary>Thinking...</summary>\n\n" + escapeHTML(msg.thinking) + "\n</details>\n\n")
 		}
 		if msg.command != "" {
 			m.content.WriteString(commandStyle.Width(m.viewport.Width).Render("> " + msg.command))
-			m.transcript.WriteString("**> " + msg.command + "**\n\n")
+			m.transcript.WriteString("**> " + escapeHTML(msg.command) + "**\n\n")
 		}
 		if msg.output != "" {
 			m.content.WriteString(gameOutputStyle.Width(m.viewport.Width).Render(msg.output))
-			m.transcript.WriteString("```\n" + wordwrap.String(msg.output, 80) + "\n```\n\n")
+			m.transcript.WriteString("```\n" + wordwrap.String(escapeHTML(msg.output), 80) + "\n```\n\n")
 		}
 
 		m.viewport.SetContent(m.content.String())
