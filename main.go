@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"github.com/nickatsegment/zwilio/zmachine"
 	"github.com/sashabaranov/go-openai"
 )
+
+var apiFlag = flag.String("api", "http://127.0.0.1:1234/v1", "HTTP base address for OpenAI-compatible API")
 
 const prompt = `You are playing the text adventure game Zork I. 
 You will receive the game's output and must respond with a single command to play the game.
@@ -103,7 +106,7 @@ func initialModel() model {
 	zm.Initialize(datBuf, zHeader)
 
 	config := openai.DefaultConfig("")
-	config.BaseURL = "http://127.0.0.1:1234/v1"
+	config.BaseURL = *apiFlag
 	client := openai.NewClientWithConfig(config)
 	messages := []openai.ChatCompletionMessage{
 		{
@@ -288,6 +291,8 @@ func (m model) View() string {
 }
 
 func main() {
+	flag.Parse()
+
 	m := initialModel()
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	finalModel, err := p.Run()
@@ -309,7 +314,7 @@ func main() {
 			"- **Completion Tokens:** %d\n\n"+
 			"---\n\n",
 			fm.modelName, duration, fm.totalRequests, fm.totalTokens, fm.promptTokens, fm.completionTokens)
-		if err := os.WriteFile(filename, []byte(header+stats+fm.transcript.String()), 0644); err != nil {
+		if err := os.WriteFile(filename, []byte(header+stats+fm.transcript.String()), 0o644); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to write transcript: %v\n", err)
 		}
 	}
