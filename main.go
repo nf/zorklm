@@ -162,11 +162,14 @@ func (m model) runGameStep() tea.Msg {
 		rawContent := resp.Choices[0].Message.Content
 		thoughts, cmd, ok := strings.Cut(rawContent, "\n</think>\n")
 		if !ok {
-			command = strings.TrimSpace(rawContent)
+			command = rawContent
 		} else {
 			thinking = thoughts
-			command = strings.TrimSpace(cmd)
+			command = cmd
 		}
+
+		command = strings.TrimSpace(command)
+		command = strings.TrimSuffix(command, "\n```")
 
 		*m.messages = append(*m.messages, openai.ChatCompletionMessage{
 			Role:    openai.ChatMessageRoleAssistant,
